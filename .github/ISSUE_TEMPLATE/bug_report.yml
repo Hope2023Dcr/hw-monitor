@@ -1,0 +1,82 @@
+name: Bug report
+description: Something isn't working as expected
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, please check the **常见问题** section in the README —
+        a few things (double-click does nothing, can't drag it, GPU shows `--`)
+        are expected behavior with known explanations.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch 启动-后台运行.vbs
+        2. Drag the bar to the top right
+        3. ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: hw-monitor version
+      description: From the header of hw-monitor.ps1, or the zip filename.
+      placeholder: "4.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu
+    attributes:
+      label: GPU vendor
+      options:
+        - NVIDIA
+        - AMD
+        - Intel
+        - Other / integrated
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows version
+      placeholder: "Windows 10 22H2 / Windows 11 23H2"
+    validations:
+      required: true
+
+  - type: input
+    id: ps
+    attributes:
+      label: PowerShell version
+      description: Run `$PSVersionTable.PSVersion` and paste the result.
+      placeholder: "5.1.19041.3803"
+    validations:
+      required: false
+
+  - type: textarea
+    id: errors
+    attributes:
+      label: Error output
+      description: |
+        Run the script from a console to see errors:
+        ```powershell
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\hw-monitor.ps1
+        ```
+        Paste anything red.
+      render: shell
+    validations:
+      required: false
