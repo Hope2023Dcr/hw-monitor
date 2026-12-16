@@ -1,7 +1,7 @@
 ﻿# ============================================================================
 #  hw-monitor — CPU / GPU / RAM overlay for Windows
 # ----------------------------------------------------------------------------
-#  版本 4.0.0
+#  版本 4.0.4
 #  License: MIT
 #
 #  一个只有单一功能的小工具：在屏幕上显示 CPU / GPU / 内存占用率。
@@ -16,6 +16,7 @@
 #    - 背景透明靠 UpdateLayeredWindow 逐像素 alpha，不是 Form.Opacity
 #    - 摆放时必须画实心块，因为 alpha=0 区域鼠标点不到
 #    - CPU 用 GetSystemTimes（约 1ms），不用会卡 UI 的 Get-Counter
+#    - PowerShell 变量名不区分大小写，$hot 会覆盖颜色常量 $HOT（见 v4.0.1）
 # ============================================================================
 
 param(
@@ -106,6 +107,11 @@ public class W {
   public static void Move(IntPtr h, int x, int y) {
     SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
   }
+  public static int GetExStyle(IntPtr h) { return GetWindowLong(h, GWL_EX); }
+  // HWND_TOPMOST = -1；不改变位置和尺寸，只把自己提回最顶层
+  public static void SetTopMost(IntPtr h) {
+    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+  }
   public static bool Paint(IntPtr h, Bitmap bmp, int x, int y) {
     IntPtr sdc = GetDC(IntPtr.Zero), mdc = CreateCompatibleDC(sdc);
     IntPtr hb = IntPtr.Zero, ob = IntPtr.Zero;
@@ -175,8 +181,10 @@ function Measure-Size([string]$text) {
 function Update-Size {
   $a = Measure-Size $sample
   $b = Measure-Size ($hint + '    ')
-  $script:W = [int][Math]::Ceiling([Math]::Max($a.Width, $b.Width)) + 34
-  $script:H = [int][Math]::Ceiling([Math]::Max($a.Height, $b.Height)) + 12
+  # MeasureString 返回的是排版框，DrawString 居中绘制时会略超出来；
+  # 再加上 8 方向描边向外扩 1px，右边距必须留够，否则末尾字符会被切掉。
+  $script:W = [int][Math]::Ceiling([Math]::Max($a.Width, $b.Width)) + 52
+  $script:H = [int][Math]::Ceiling([Math]::Max($a.Height, $b.Height)) + 16
 }
 Update-Size
 
@@ -195,6 +203,40 @@ $script:posY = if ($cfg.posY -ge 0 -and $cfg.posY -lt ($scr.Height - 20)) { $cfg
 # 有有效保存位置 = 已完成摆放；否则首次使用
 $script:placed = ($cfg.posX -ge 0 -and $cfg.posY -ge 0)
 
+# 图标：优先用自带的 icon.ico（青绿悬浮条），找不到才回退到系统默认图标
+# 注意：这里必须用 New-Object Icon($path) 的单参数形式。
+# 带尺寸的 New-Object Icon($p,$sz,$sz) 在本机实测会导致托盘图标整个不显示
+# （图标句柄与 NotifyIcon 生命周期不匹配），已回退，不要改成带尺寸的形式。
+function Get-AppIcon {
+    $dirs = @($PSScriptRoot,
+              (Join-Path $PSScriptRoot 'src'),
+              (Split-Path -Parent $PSScriptRoot),
+              (Join-Path (Split-Path -Parent $PSScriptRoot) 'app'))
+    foreach ($d in $dirs) {
+        $p = Join-Path $d 'icon.ico'
+        if (Test-Path $p) {
+            try { return (New-Object System.Drawing.Icon($p)) } catch { }
+        }
+    }
+    return [System.Drawing.SystemIcons]::Application
+}
+
+# ---------- 置顶守护 ----------
+# 为什么要自己管：$form.TopMost = $true 只在窗口创建时设置一次。
+# 之后 WinForms 的 Move/Paint、DWM 合成、其它程序激活，都可能把 WS_EX_TOPMOST 抹掉，
+# 而且抹掉之后不会自己恢复 —— 表现就是"用一会儿就沉到别的窗口下面了"。
+# 所以每次刷新都自检一次，掉了就补回来。开销是一次 GetWindowLong，可忽略。
+function Ensure-TopMost {
+  try {
+    $h = $script:form.Handle
+    if ($h -eq [IntPtr]::Zero) { return }
+    $ex = [W]::GetExStyle($h)
+    if (($ex -band 0x8) -eq 0) {
+      [void][W]::SetTopMost($h)
+    }
+  } catch { }
+}
+
 # ---------- 窗口 ----------
 $form                 = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = 'None'
@@ -206,6 +248,8 @@ $form.Width           = $script:W
 $form.Height          = $script:H
 $form.BackColor       = [System.Drawing.Color]::FromArgb(1, 2, 3)
 $form.Cursor          = [System.Windows.Forms.Cursors]::SizeAll
+# 窗口图标同样用自带图标（任务管理器 / Alt+Tab 里能认出是哪个程序）
+try { $form.Icon = Get-AppIcon } catch { }
 
 $script:form = $form
 
@@ -280,6 +324,9 @@ function Draw([string]$text, [System.Drawing.Color]$fg, [bool]$withHandle) {
 
   [W]::Paint($script:form.Handle, $bmp, $script:posX, $script:posY) | Out-Null
   $bmp.Dispose()
+
+  # UpdateLayeredWindow 会重新设置窗口内容，顺手确认一次还在最上层
+  if (-not $withHandle) { Ensure-TopMost }
 }
 
 # ---------- 数据 ----------
@@ -321,6 +368,7 @@ $script:winX      = 0; $script:winY  = 0
 $script:moved     = 0
 $script:lastText  = ''
 $script:lastColor = $FG
+$script:tick      = 0      # 计数用：定期强制重绘 + 自检置顶
 
 $script:refresh = {
   if ($script:placing) { return }
@@ -330,13 +378,26 @@ $script:refresh = {
 
   $text = 'CPU: {0}   GPU: {1}   内存: {2}' -f (Fmt $cpu), (Fmt $gpu), (Fmt $mem)
 
-  $hot = 0
+  # 注意：PowerShell 变量名不区分大小写，这里不能用 $hot，否则会覆盖颜色常量 $HOT
+  $peak = 0
   foreach ($v in @($cpu, $gpu, $mem)) {
-    if ($null -ne $v -and [double]$v -ge 0) { $hot = [Math]::Max($hot, [double]$v) }
+    if ($null -ne $v -and [double]$v -ge 0) { $peak = [Math]::Max($peak, [double]$v) }
   }
-  $c = if ($hot -ge 90) { $HOT } elseif ($hot -ge 75) { $WARN } else { $FG }
+  $c = if ($peak -ge 90) { $HOT } elseif ($peak -ge 75) { $WARN } else { $FG }
+  if ($c -isnot [System.Drawing.Color]) { $c = $FG }
 
-  if ($text -ne $script:lastText -or $c.ToArgb() -ne $script:lastColor.ToArgb()) {
+  # 每轮都自检置顶（一次 GetWindowLong，开销可忽略）
+  Ensure-TopMost
+
+  # 只在内容变化时重绘 —— 但必须周期性强制重绘一次。
+  # 原因：UpdateLayeredWindow 的位图内容在被其他窗口遮挡、桌面切换、DWM 重排后
+  # 会丢失且不会自动恢复。如果只看"内容有没有变"，内容不变时就不会重绘，
+  # 窗口就会一直空着 —— 表现为"悬浮窗有时莫名其妙不见了"。
+  # 原来每 5 次（5 秒）重绘一次，空白窗口会持续到下一次重绘，看起来就是"闪一下消失几秒"。
+  # 改成每 2 次（2 秒）重绘，并配合 Ensure-TopMost 保证重绘后仍在最上层。
+  $script:tick++
+  $changed = ($text -ne $script:lastText -or $c.ToArgb() -ne $script:lastColor.ToArgb())
+  if ($changed -or ($script:tick % 2) -eq 0) {
     $script:lastText = $text
     $script:lastColor = $c
     Draw $text $c $false
@@ -400,10 +461,15 @@ $form.add_MouseUp({
 })
 
 # ---------- 托盘 ----------
+# 顺序很重要：WinForms 要求先把 Icon / Text / ContextMenuStrip 全部配好，
+# 最后再置 Visible=$true。先 Visible 再挂菜单会让 shell 重建图标，
+# 实测表现为「图标注册成功但托盘里始终不显示」。
+# 置 Visible 后还必须调用一次 DoEvents 让消息泵处理 shell 的通知消息，
+# 否则后续直接进入 Application.Run 前这段空白期图标不会落到托盘上。
 $notify         = New-Object System.Windows.Forms.NotifyIcon
-$notify.Icon    = [System.Drawing.SystemIcons]::Application
+$script:trayIcon = Get-AppIcon        # 必须保留强引用，否则图标句柄可能被 GC 回收
+$notify.Icon    = $script:trayIcon
 $notify.Text    = '占用率'
-$notify.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.ShowImageMargin = $false
@@ -464,6 +530,10 @@ $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $menu.Items.Add($miExit) | Out-Null
 
 $notify.ContextMenuStrip = $menu
+
+# 全部配好之后再显示，并抽一次消息泵把 shell 的通知消息处理掉
+$notify.Visible = $true
+[System.Windows.Forms.Application]::DoEvents()
 
 $timer          = New-Object System.Windows.Forms.Timer
 $timer.Interval = [Math]::Max(250, $IntervalMs)

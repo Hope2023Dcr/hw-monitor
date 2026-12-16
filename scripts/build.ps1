@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 # 1. Main script
 Copy-Item $srcFile (Join-Path $stage 'hw-monitor.ps1') -Force
-Write-Host "  [1/4] main script" -ForegroundColor Green
+Write-Host "  [1/5] main script" -ForegroundColor Green
 
 # 2. Launcher / helper scripts
 $scripts = @(
@@ -55,17 +55,22 @@ foreach ($s in $scripts) {
   $p = Join-Path $root "scripts\$s"
   if (Test-Path $p) { Copy-Item $p $stage -Force }
 }
-Write-Host "  [2/4] helper scripts" -ForegroundColor Green
+Write-Host "  [2/5] helper scripts" -ForegroundColor Green
 
-# 3. Docs
+# 3. Icon (tray + window icon; script looks for icon.ico next to itself)
+$ico = Join-Path $root 'src\icon.ico'
+if (Test-Path $ico) { Copy-Item $ico $stage -Force }
+Write-Host "  [3/5] icon" -ForegroundColor Green
+
+# 4. Docs
 $doc = Join-Path $root 'docs\使用说明.md'
 if (Test-Path $doc) { Copy-Item $doc $stage -Force }
 Copy-Item (Join-Path $root 'LICENSE') $stage -Force
-Write-Host "  [3/4] docs" -ForegroundColor Green
+Write-Host "  [4/5] docs" -ForegroundColor Green
 
-# 4. Zip
+# 5. Zip
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
-Write-Host "  [4/4] zip" -ForegroundColor Green
+Write-Host "  [5/5] zip" -ForegroundColor Green
 
 Remove-Item $stage -Recurse -Force
 

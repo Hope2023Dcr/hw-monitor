@@ -1,7 +1,18 @@
+﻿<img src="src/icon-256.png" width="72" align="left" hspace="12">
+
 # hw-monitor
 
 > 一个 Windows 桌面小工具：在屏幕上悬浮显示 CPU / GPU / 内存占用率。
 > 单文件 PowerShell，无依赖，不使用任何第三方库。
+
+![version](https://img.shields.io/badge/version-4.0.4-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
+![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+
+> **v4.0.4**：自带托盘图标（不再是 PowerShell 默认图标）+ 修好了悬浮窗偶尔沉到别的窗口下面。
+> 更早的 4.0.3 修掉了「用着用着就不见了」—— 合盖睡眠后进程被系统终止，
+> 改用计划任务监听睡眠唤醒事件自动拉起。详见 [CHANGELOG](CHANGELOG.md)。
 
 ![首次启动](docs/images/first-run.png)
 
@@ -25,7 +36,7 @@
 ## 特点
 
 - **零依赖** — 只用 PowerShell 5.1 自带的 .NET，不装任何东西
-- **单文件** — 全部逻辑在一个 `.ps1` 里，约 480 行
+- **单文件** — 全部逻辑在一个 `.ps1` 里，约 580 行
 - **不挡鼠标** — 摆好后自动开启鼠标穿透，点它下面的窗口完全正常
 - **记住位置** — 拖一次就好，下次开机原位显示
 - **CPU 采集零开销** — 用 Win32 `GetSystemTimes`，约 1ms，不像 `Get-Counter` 会卡 UI
@@ -89,8 +100,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\hw-monitor.ps1
 ## 开机自启
 
 ```powershell
-.\安装-开机自启.ps1    # 写入当前用户启动文件夹，不需要管理员
-.\卸载-开机自启.ps1    # 取消
+.\scripts\安装-开机自启.ps1    # 注册计划任务（登录 + 睡眠唤醒），不需要管理员
+.\scripts\卸载-开机自启.ps1    # 取消
 ```
 
 ## 已知限制
@@ -175,7 +186,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\hw-monitor.ps1
 ```
 hw-monitor/
 ├── src/
-│   └── hw-monitor.ps1            # 主程序（单文件，约 490 行）
+│   ├── hw-monitor.ps1            # 主程序（单文件，约 580 行）
+│   ├── icon.ico                  # 托盘 / 窗口图标
+│   └── icon-256.png              # README 用的图标预览
 ├── scripts/
 │   ├── 启动-后台运行.vbs          # 无窗口启动
 │   ├── 停止监控.vbs              # 结束进程
@@ -184,10 +197,10 @@ hw-monitor/
 │   └── build.ps1                 # 打包发布 zip
 ├── docs/
 │   ├── 使用说明.md
-│   ├── 发布到GitHub.md            # 发版操作指南
-│   └── images/
+│   └── images/                  # README 截图
 ├── .github/ISSUE_TEMPLATE/
 ├── README.md
+├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── .gitignore

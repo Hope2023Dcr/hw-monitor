@@ -21,7 +21,7 @@ whether a feature belongs here than have you spend an evening on a PR I'll decli
 ❌ Bundled dependencies (even small ones)
 ❌ Multi-monitor layouts beyond "clamp to primary screen"
 
-The whole point is **one job, one file, ~490 lines**. If a change doubles the size,
+The whole point is **one job, one file, ~580 lines**. If a change doubles the size,
 it needs a very good reason.
 
 ## Development
@@ -46,6 +46,22 @@ In VSCode: bottom-right encoding → Save with Encoding → UTF-8 with BOM.
 
 `.vbs` files are stored as UTF-16 LE (WSH needs it for non-ASCII). If you edit one,
 save it back the same way.
+
+### Variables are case-insensitive
+
+**PowerShell treats `$hot` and `$HOT` as the same variable.**
+
+This caused a real crash in v4.0.0: a local `$hot` (peak usage) silently overwrote
+the `$HOT` color constant. Everything worked below 90% usage; at ≥90% the code
+tried `Int32.ToArgb()` and the overlay blew up.
+
+Rules that follow from this:
+
+- Colour constants are `$FG`, `$WARN`, `$HOT` — never reuse those names locally
+  (including lowercase or camelCase variants).
+- If you need a "peak" value, call it `$peak`, `$maxUse`, anything unambiguous.
+- Keep the `$c -isnot [System.Drawing.Color]` guard in `refresh` — it turns a
+  type mix-up into a harmless fallback instead of a crash.
 
 ### Testing checklist
 
