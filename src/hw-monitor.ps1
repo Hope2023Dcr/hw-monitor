@@ -1,7 +1,7 @@
 ﻿# ============================================================================
 #  hw-monitor — CPU / GPU / RAM overlay for Windows
 # ----------------------------------------------------------------------------
-#  版本 4.0.4
+#  版本 4.0.5
 #  License: MIT
 #
 #  一个只有单一功能的小工具：在屏幕上显示 CPU / GPU / 内存占用率。
@@ -222,18 +222,22 @@ function Get-AppIcon {
 }
 
 # ---------- 置顶守护 ----------
-# 为什么要自己管：$form.TopMost = $true 只在窗口创建时设置一次。
-# 之后 WinForms 的 Move/Paint、DWM 合成、其它程序激活，都可能把 WS_EX_TOPMOST 抹掉，
-# 而且抹掉之后不会自己恢复 —— 表现就是"用一会儿就沉到别的窗口下面了"。
-# 所以每次刷新都自检一次，掉了就补回来。开销是一次 GetWindowLong，可忽略。
+# 为什么要自己管：$form.TopMost = $true 只在窗口创建时设置一次，
+# 之后不会自己恢复 —— 表现就是"用一会儿就沉到别的窗口下面了"。
+#
+# 2026-12-26 修正（更新显卡驱动后置顶失效）：
+# 以前是「先查 WS_EX_TOPMOST 位，位掉了才补」。实测证明这个判据不够：
+# 驱动更新后 DWM 重建了合成与 Z 序，窗口的 0x8 位**一直都在**，
+# 但它已经脱离置顶 Z 序带、被压在普通窗口下面
+# （实测排到第 104 位，上方压着一个 topmost=False 的 Edge 全屏窗口，屏幕上一个像素都看不到）。
+# 位在 ≠ 真的在最上面，所以「查位再补」永远不触发，故障就永久存在。
+# 现在改成每轮无条件重新断言 HWND_TOPMOST：一次 SetWindowPos 开销可忽略，
+# 且带 SWP_NOACTIVATE，不会抢焦点；实测置顶立刻回到第 10 位、内容瞬间恢复可见。
 function Ensure-TopMost {
   try {
     $h = $script:form.Handle
     if ($h -eq [IntPtr]::Zero) { return }
-    $ex = [W]::GetExStyle($h)
-    if (($ex -band 0x8) -eq 0) {
-      [void][W]::SetTopMost($h)
-    }
+    [void][W]::SetTopMost($h)
   } catch { }
 }
 
@@ -260,70 +264,84 @@ $WARN   = [System.Drawing.Color]::FromArgb(255, 200, 90)
 $HOT    = [System.Drawing.Color]::FromArgb(255, 110, 110)
 
 function Draw([string]$text, [System.Drawing.Color]$fg, [bool]$withHandle) {
-  $bmp = New-Object System.Drawing.Bitmap($script:W, $script:H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.Clear([System.Drawing.Color]::Transparent)
-  $g.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+  # GDI 资源必须 try/finally 释放：这个函数现在每秒跑一次，
+  # 中途一旦抛异常而没 Dispose，Bitmap/Graphics 会持续泄漏直到进程崩。
+  $bmp = $null
+  $g   = $null
+  $sf  = $null
+  $p   = $null
+  $bg   = $null; $pen = $null; $dot = $null; $br = $null; $sh = $null
+  try {
+    $bmp = New-Object System.Drawing.Bitmap($script:W, $script:H, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $g.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
-  $sf = New-Object System.Drawing.StringFormat
-  $sf.Alignment     = [System.Drawing.StringAlignment]::Center
-  $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $sf = New-Object System.Drawing.StringFormat
+    $sf.Alignment     = [System.Drawing.StringAlignment]::Center
+    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
 
-  if ($withHandle) {
-    # ===== 摆放模式：实心深色块 =====
-    # 必须不透明：因为 alpha=0 的区域 Windows 判定为穿透，鼠标抓不住。
-    $r = 7
-    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $p.AddArc(0, 0, $r, $r, 180, 90)
-    $p.AddArc($script:W - $r, 0, $r, $r, 270, 90)
-    $p.AddArc($script:W - $r, $script:H - $r, $r, $r, 0, 90)
-    $p.AddArc(0, $script:H - $r, $r, $r, 90, 90)
-    $p.CloseFigure()
-    $bg = New-Object System.Drawing.SolidBrush($BG)
-    $g.FillPath($bg, $p)
-    $bg.Dispose()
-    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70, 90, 96, 108), 1)
-    $g.DrawPath($pen, $p)
-    $pen.Dispose(); $p.Dispose()
+    if ($withHandle) {
+      # ===== 摆放模式：实心深色块 =====
+      # 必须不透明：因为 alpha=0 的区域 Windows 判定为穿透，鼠标抓不住。
+      $r = 7
+      $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+      $p.AddArc(0, 0, $r, $r, 180, 90)
+      $p.AddArc($script:W - $r, 0, $r, $r, 270, 90)
+      $p.AddArc($script:W - $r, $script:H - $r, $r, $r, 0, 90)
+      $p.AddArc(0, $script:H - $r, $r, $r, 90, 90)
+      $p.CloseFigure()
+      $bg = New-Object System.Drawing.SolidBrush($BG)
+      $g.FillPath($bg, $p)
+      $bg.Dispose(); $bg = $null
+      $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70, 90, 96, 108), 1)
+      $g.DrawPath($pen, $p)
+      $pen.Dispose(); $pen = $null
 
-    # 左侧三点手柄
-    $dot = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(150, 170, 185, 205))
-    for ($i = 0; $i -lt 3; $i++) {
-      $cy = [int]($script:H / 2) - 8 + $i * 8
-      $g.FillEllipse($dot, 9, ($cy - 1.5), 3, 3)
-    }
-    $dot.Dispose()
-
-    $rect = New-Object System.Drawing.RectangleF(20, 0, [float]($script:W - 26), [float]$script:H)
-    $br = New-Object System.Drawing.SolidBrush($fg)
-    $g.DrawString($text, $script:font, $br, $rect, $sf)
-    $br.Dispose()
-  } else {
-    # ===== 运行模式：背景完全透明，只有文字（80% 不透明）=====
-    # 文字加一圈深色描边，保证在浅色桌面/白底网页上也看得清。
-    $rect = New-Object System.Drawing.RectangleF(0, 0, [float]$script:W, [float]$script:H)
-
-    $shA = [int](255 * $script:textA * 0.85)
-    if ($shA -gt 0) {
-      $sh = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($shA, 0, 0, 0))
-      foreach ($d in @(@(-1,0), @(1,0), @(0,-1), @(0,1), @(-1,-1), @(1,-1), @(-1,1), @(1,1))) {
-        $r2 = New-Object System.Drawing.RectangleF([float]$d[0], [float]$d[1], [float]$script:W, [float]$script:H)
-        $g.DrawString($text, $script:font, $sh, $r2, $sf)
+      # 左侧三点手柄
+      $dot = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(150, 170, 185, 205))
+      for ($i = 0; $i -lt 3; $i++) {
+        $cy = [int]($script:H / 2) - 8 + $i * 8
+        $g.FillEllipse($dot, 9, ($cy - 1.5), 3, 3)
       }
-      $sh.Dispose()
+      $dot.Dispose(); $dot = $null
+
+      $rect = New-Object System.Drawing.RectangleF(20, 0, [float]($script:W - 26), [float]$script:H)
+      $br = New-Object System.Drawing.SolidBrush($fg)
+      $g.DrawString($text, $script:font, $br, $rect, $sf)
+      $br.Dispose(); $br = $null
+    } else {
+      # ===== 运行模式：背景完全透明，只有文字（80% 不透明）=====
+      # 文字加一圈深色描边，保证在浅色桌面/白底网页上也看得清。
+      $rect = New-Object System.Drawing.RectangleF(0, 0, [float]$script:W, [float]$script:H)
+
+      $shA = [int](255 * $script:textA * 0.85)
+      if ($shA -gt 0) {
+        $sh = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($shA, 0, 0, 0))
+        foreach ($d in @(@(-1,0), @(1,0), @(0,-1), @(0,1), @(-1,-1), @(1,-1), @(-1,1), @(1,1))) {
+          $r2 = New-Object System.Drawing.RectangleF([float]$d[0], [float]$d[1], [float]$script:W, [float]$script:H)
+          $g.DrawString($text, $script:font, $sh, $r2, $sf)
+        }
+        $sh.Dispose(); $sh = $null
+      }
+
+      $fgA = [int](255 * $script:textA)
+      $br = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($fgA, $fg.R, $fg.G, $fg.B))
+      $g.DrawString($text, $script:font, $br, $rect, $sf)
+      $br.Dispose(); $br = $null
     }
 
-    $fgA = [int](255 * $script:textA)
-    $br = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($fgA, $fg.R, $fg.G, $fg.B))
-    $g.DrawString($text, $script:font, $br, $rect, $sf)
-    $br.Dispose()
+    $sf.Dispose(); $sf = $null
+    $g.Dispose();  $g   = $null
+
+    [W]::Paint($script:form.Handle, $bmp, $script:posX, $script:posY) | Out-Null
+  } finally {
+    # 无论成功失败，把可能残留的 GDI 对象全部释放
+    foreach ($o in @($bg, $pen, $dot, $br, $sh, $sf, $g, $bmp)) {
+      if ($null -ne $o) { try { $o.Dispose() } catch { } }
+    }
   }
-
-  $sf.Dispose(); $g.Dispose()
-
-  [W]::Paint($script:form.Handle, $bmp, $script:posX, $script:posY) | Out-Null
-  $bmp.Dispose()
 
   # UpdateLayeredWindow 会重新设置窗口内容，顺手确认一次还在最上层
   if (-not $withHandle) { Ensure-TopMost }
@@ -369,45 +387,90 @@ $script:moved     = 0
 $script:lastText  = ''
 $script:lastColor = $FG
 $script:tick      = 0      # 计数用：定期强制重绘 + 自检置顶
+$script:placeStart = Get-Date
+$script:lastErr   = ''
 
 $script:refresh = {
-  if ($script:placing) { return }
-  $cpu = [W]::Cpu()
-  $mem = [W]::Mem()
-  $gpu = Get-Gpu
+  # 整个函数包在 try 里：$ErrorActionPreference='Stop' 下，
+  # timer 的 Tick 只要抛一次未捕获异常，整个 tick 链就断了、永不恢复。
+  # 这是"用久了不动了"的第二个成因，必须吞掉所有异常继续跑。
+  try {
+    # 摆放模式超时自愈：进来 2 分钟还没点完成（走开了/忘了），
+    # 自动退回正常显示，避免永久卡在"透视关着+画提示"的状态。
+    if ($script:placing) {
+      if (((Get-Date) - $script:placeStart).TotalSeconds -gt 120) {
+        Finish-Placement
+        return
+      }
+      # 摆放中也要继续画（timer 不再停），否则窗口内容会丢
+      Draw $hint $FG $true
+      return
+    }
 
-  $text = 'CPU: {0}   GPU: {1}   内存: {2}' -f (Fmt $cpu), (Fmt $gpu), (Fmt $mem)
+    $cpu = [W]::Cpu()
+    $mem = [W]::Mem()
+    $gpu = Get-Gpu
 
-  # 注意：PowerShell 变量名不区分大小写，这里不能用 $hot，否则会覆盖颜色常量 $HOT
-  $peak = 0
-  foreach ($v in @($cpu, $gpu, $mem)) {
-    if ($null -ne $v -and [double]$v -ge 0) { $peak = [Math]::Max($peak, [double]$v) }
-  }
-  $c = if ($peak -ge 90) { $HOT } elseif ($peak -ge 75) { $WARN } else { $FG }
-  if ($c -isnot [System.Drawing.Color]) { $c = $FG }
+    $text = 'CPU: {0}   GPU: {1}   内存: {2}' -f (Fmt $cpu), (Fmt $gpu), (Fmt $mem)
 
-  # 每轮都自检置顶（一次 GetWindowLong，开销可忽略）
-  Ensure-TopMost
+    # 注意：PowerShell 变量名不区分大小写，这里不能用 $hot，否则会覆盖颜色常量 $HOT
+    $peak = 0
+    foreach ($v in @($cpu, $gpu, $mem)) {
+      if ($null -ne $v -and [double]$v -ge 0) { $peak = [Math]::Max($peak, [double]$v) }
+    }
+    $c = if ($peak -ge 90) { $HOT } elseif ($peak -ge 75) { $WARN } else { $FG }
+    if ($c -isnot [System.Drawing.Color]) { $c = $FG }
 
-  # 只在内容变化时重绘 —— 但必须周期性强制重绘一次。
-  # 原因：UpdateLayeredWindow 的位图内容在被其他窗口遮挡、桌面切换、DWM 重排后
-  # 会丢失且不会自动恢复。如果只看"内容有没有变"，内容不变时就不会重绘，
-  # 窗口就会一直空着 —— 表现为"悬浮窗有时莫名其妙不见了"。
-  # 原来每 5 次（5 秒）重绘一次，空白窗口会持续到下一次重绘，看起来就是"闪一下消失几秒"。
-  # 改成每 2 次（2 秒）重绘，并配合 Ensure-TopMost 保证重绘后仍在最上层。
-  $script:tick++
-  $changed = ($text -ne $script:lastText -or $c.ToArgb() -ne $script:lastColor.ToArgb())
-  if ($changed -or ($script:tick % 2) -eq 0) {
+    # 每轮都无条件重新断言置顶（一次 SetWindowPos，开销可忽略）。
+    # 不再「先查 0x8 位再决定」—— 驱动更新后位还在、窗口却已脱离置顶带，查位判不出来。
+    Ensure-TopMost
+
+    # 每轮都核对分层/穿透样式（两次 GetWindowLong，开销可忽略）。
+    # 睡眠唤醒、桌面切换、DPI 变化都可能把这几个扩展样式抹掉，
+    # 抹掉后 UpdateLayeredWindow 就不生效了 —— 窗口还在，但什么都画不出来。
+    # 早先写成每 10 个 tick 检查一次，实测要 10 秒才自愈，肉眼就是"消失很久"，
+    # 改成每轮检查后 1 秒内恢复。
+    try {
+      $h = $script:form.Handle
+      $ex = [W]::GetExStyle($h)
+      if (($ex -band 0x80000) -eq 0) {
+        # LAYERED 掉了，必须重新加回来，否则等于画到空气里
+        [W]::Layered($h)
+      }
+      if (($ex -band 0x20) -eq 0) {
+        # 正常显示态要求穿透；掉了就补（摆放态上面已提前 return）
+        [W]::Clickable($h, $false)
+      }
+    } catch { }
+
+    # 只在内容变化时重绘 —— 但必须周期性强制重绘一次。
+    # 原因：UpdateLayeredWindow 的位图内容在被其他窗口遮挡、桌面切换、DWM 重排、
+    # 以及**睡眠唤醒**后都会丢失，而且不会自动恢复。如果只看"内容有没有变"，
+    # 内容不变（比如空闲时 CPU 一直是 4%）就永远不重绘，窗口就会一直空着
+    # —— 这就是「托盘图标还在，桌面却一块黑」的真正原因。
+    # 每轮都无条件重绘（约 1 秒一次）。
+    # 这个重绘是"自愈"的核心：不管位图因为什么原因丢了（唤醒、遮挡、桌面切换、
+    # 分层样式被抹），最多 1 秒就会被重新推上去，不会再出现"永久黑一块"。
+    # 开销是画一张 523x48 的位图，可忽略；芯片数据本来就每轮都在采。
+    $script:tick++
     $script:lastText = $text
     $script:lastColor = $c
     Draw $text $c $false
+  } catch {
+    # 出错也不能让 timer 死掉：记一笔，下一轮照常跑
+    try { $script:lastErr = $_.Exception.Message } catch { }
   }
 }
 
 # ---------- 摆放模式 ----------
 function Start-Placement {
   $script:placing = $true
-  $timer.Stop()
+  $script:placeStart = Get-Date          # 记开始时间，用于超时自愈
+  # 注意：这里绝对不能 $timer.Stop()。
+  # 以前的写法一停 timer，只要用户没完成摆放（走开、切窗口、误点菜单），
+  # 窗口就永久停在"摆放中"：不再刷新、穿透关着、分层位图丢了也不重画，
+  # 结果就是「托盘图标还在，桌面上一块黑」—— 而且不会自己恢复。
+  # 现在 timer 始终跑，只靠 $script:placing 这个标志决定画什么。
   [void][W]::Clickable($script:form.Handle, $true)   # 关穿透，才能拖/点
   $script:form.Cursor = [System.Windows.Forms.Cursors]::SizeAll
   Draw $hint $FG $true
@@ -420,7 +483,6 @@ function Finish-Placement {
   Save-Cfg
   $script:lastText = ''
   & $script:refresh
-  $timer.Start()
 }
 
 # ---------- 拖动 / 点击 ----------
@@ -548,8 +610,25 @@ $form.add_Shown({
     [void][W]::Clickable($script:form.Handle, $false)
     $script:form.Cursor = [System.Windows.Forms.Cursors]::Default
     & $script:refresh
-    $timer.Start()
   }
+  # 关键：无论哪种模式，timer 都必须启动。摆放模式以前不启动 timer，
+  # 一旦没点完成就永久静止 —— 改成始终启动，靠 $script:placing 决定画什么。
+  if (-not $timer.Enabled) { $timer.Start() }
+
+  # 睡眠唤醒后 DWM 会重建合成层，分层窗口的位图随之丢失且不会自己回来。
+  # 监听系统电源事件，一唤醒就立刻强制重画一次，不用等下一个重绘周期。
+  try {
+    [Microsoft.Win32.SystemEvents]::add_PowerModeChanged({
+      param($s, $e)
+      if ($e.Mode -eq [Microsoft.Win32.PowerModes]::Resume) {
+        try {
+          $script:lastText = ''          # 逼它认为内容变了
+          & $script:refresh
+          Ensure-TopMost
+        } catch { }
+      }
+    })
+  } catch { }
 })
 
 $form.add_FormClosing({

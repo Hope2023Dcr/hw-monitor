@@ -4,6 +4,31 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [4.0.5] - 2026-12-31
+
+### 修复
+
+- **托盘图标还在，桌面却变成一块黑** —— 12-23 查清有三条独立通道：
+
+  1. **摆放模式把 timer 停了**：`Start-Placement` 里 `$timer.Stop()`，只有 `Finish-Placement` 才 `$timer.Start()`。
+     一旦进过摆放模式没走完（走开、切窗口、点了别处），timer 永久停摆：不刷新、穿透关着、位图丢了也不重画。
+     现在 **timer 永不停止**，摆放中由 `$script:placing` 决定画什么；摆放超 120 秒自动退回正常显示。
+  2. **Tick 一次异常就断链**：`$ErrorActionPreference = 'Stop'` 下 WinForms Timer 的 Tick 只要抛一次未捕获异常，
+     后续 tick 再也不来。`refresh` 现在整体包 `try/catch`，出错只记 `$script:lastErr`，下一轮照常跑。
+  3. **位图丢了不重建**：`UpdateLayeredWindow` 的内容在睡眠唤醒、被遮挡、切桌面、DWM 重排后都会丢且不会自己回来。
+     原来只在内容变化时重绘（空闲时内容不变 → 永远不重绘）。现在**每轮无条件重绘**（约 1 秒一次，画一张 523×48 位图，开销可忽略），
+     并且每轮核对 `LAYERED` / `TRANSPARENT` 扩展样式，掉了就补。
+
+  另外：`Draw()` 改为 `try/finally` 释放 GDI 资源（每秒重绘下异常泄漏会累积到进程崩溃）；
+  `SystemEvents.PowerModeChanged` 监听 `Resume`，唤醒后立刻强制重画并重新置顶。
+
+- **更新显卡驱动后置顶失效（窗口还在、内容也在，但被别的窗口盖住）** ——
+  旧 `Ensure-TopMost` 是「先查 `WS_EX_TOPMOST`（0x8）位，位掉了才补」。实测驱动更新后 DWM 重建合成与 Z 序，
+  0x8 位**一直都在**，但窗口已经掉出置顶层（Z 序第 104 / 349，上方压着一个 `topmost=False` 的 Edge 全屏窗口，
+  屏幕采样 6288 点全白）。位在 ≠ 真的在最上面。
+  现在改成**每轮无条件重新断言** `SetWindowPos(hwnd, HWND_TOPMOST, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)`——
+  不抢焦点（实测 `FG_UNCHANGED=True`），开销可忽略；实测 2 秒内自动回到置顶（Z 序第 10 / 351）。
+
 ## [4.0.4] - 2026-12-16
 
 ### 新增

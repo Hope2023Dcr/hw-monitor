@@ -5,14 +5,13 @@
 > 一个 Windows 桌面小工具：在屏幕上悬浮显示 CPU / GPU / 内存占用率。
 > 单文件 PowerShell，无依赖，不使用任何第三方库。
 
-![version](https://img.shields.io/badge/version-4.0.4-blue)
+![version](https://img.shields.io/badge/version-4.0.5-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
 ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-> **v4.0.4**：自带托盘图标（不再是 PowerShell 默认图标）+ 修好了悬浮窗偶尔沉到别的窗口下面。
-> 更早的 4.0.3 修掉了「用着用着就不见了」—— 合盖睡眠后进程被系统终止，
-> 改用计划任务监听睡眠唤醒事件自动拉起。详见 [CHANGELOG](CHANGELOG.md)。
+> **v4.0.5**：修好了「托盘图标还在但桌面变黑块」和「更新显卡驱动后掉到别的窗口下面」。
+> 4.0.4 带来托盘图标与置顶自检；4.0.3 让睡眠唤醒后自动拉起。详见 [CHANGELOG](CHANGELOG.md)。
 
 ![首次启动](docs/images/first-run.png)
 
